@@ -1,3 +1,15 @@
+## **0.5.0**&emsp;<sub><sup>2026-12-02 ([e6dabc9...b821bf1](https://github.com/mariusgundersen/EspruinoVSCode/compare/e6dabc9bc69a537140e6511d197944b929e571c7...b821bf16134057298230f330f0340b8653cfe18c?diff=split))</sup></sub>
+
+### Features
+
+- reliable TCP/IP transport: proper connect errors, disconnect on reset, binary-safe writes
+- own Bluetooth LE transport with Nordic UART support
+- own serial port listing: fixes vid/pid parsing, merges duplicate macOS CH340 ports
+- grouped device picker (USB / BLE / Network / other)
+- show send in statusbar, added ctrl\+e,s to send ([e6dabc9](https://github.com/mariusgundersen/EspruinoVSCode/commit/e6dabc9bc69a537140e6511d197944b929e571c7))
+
+<br>
+
 ## **0.4.1**&emsp;<sub><sup>2023-12-29 ([ea57536...d4e6d59](https://github.com/mariusgundersen/EspruinoVSCode/compare/ea5753607064f337375b5e2bf3510d6a70dd7c1d...d4e6d59500199b8ca4819c0409b7ca0b2992f1c6?diff=split))</sup></sub>
 
 *no relevant changes*

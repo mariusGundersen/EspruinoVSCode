@@ -8,10 +8,15 @@ import * as vscode from 'vscode';
 import * as espruino from "espruino";
 import initBoardView from './boardView.js';
 import { initConfig } from './config.js';
-import selectDevice from './selectDevice.js';
+import selectDevice, { SelectDeviceOptions } from './selectDevice.js';
 import { init } from './serial.js';
 import initStatusbar from './statusBar.js';
 import initStorageView from './storageView.js';
+import { isTcpPath } from './tcpAddress.js';
+import { getConnectTimeout, registerTcpDevice } from './tcpDevice.js';
+import { guardTransports } from './transportGuards.js';
+import { registerBleDevice } from './bleDevice.js';
+import { improveSerialPortListing } from './serialPorts.js';
 import { initTerminal } from './terminal.js';
 
 
@@ -36,6 +41,11 @@ export function activate(context: vscode.ExtensionContext) {
 
 
     context.subscriptions.push(initConfig());
+    context.subscriptions.push(registerTcpDevice());
+    context.subscriptions.push(registerBleDevice());
+    improveSerialPortListing();
+    // last, so our own transports are guarded too
+    guardTransports();
 
     context.subscriptions.push(init(
       initBoardView(),
@@ -45,30 +55,42 @@ export function activate(context: vscode.ExtensionContext) {
       initStatusbar(context)
     ));
 
-    context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.serial.connect', async () => {
-
-      if (Espruino.Core.Serial.isConnected()) {
-        const action = await vscode.window.showWarningMessage("You are already connected to an Espruino device, do you want to disconnect from it?", "Disocnnect");
-        if (action) await vscode.commands.executeCommand("espruinovscode.serial.disconnect");
-        return;
-      }
-
-      const selectedDevice = await selectDevice();
-
-      if (!selectedDevice) return;
-
+    const connectTo = async (selectedDevice: EspruinoPort) => {
       Espruino.Core.Serial.setSlowWrite(true);
       try {
         await vscode.window.withProgress({
           location: vscode.ProgressLocation.Notification,
           title: `Connecting to ${selectedDevice.description}`
-        }, () => connect(selectedDevice, () => vscode.window.showWarningMessage(`Disconnected from ${selectedDevice.description}`)));
+        }, () => connect(selectedDevice, async () => {
+          const action = await vscode.window.showWarningMessage(`Disconnected from ${selectedDevice.description}`, 'Reconnect');
+          if (action === 'Reconnect' && !Espruino.Core.Serial.isConnected()) await connectTo(selectedDevice);
+        }));
 
         Espruino.Core.Utils.getEspruinoPrompt();
       } catch (error: any) {
-        vscode.window.showErrorMessage(`Connection failed ${error}`);
+        const action = await vscode.window.showErrorMessage(`Connection failed: ${error}`, 'Retry');
+        if (action === 'Retry') await connectTo(selectedDevice);
       }
-    }));
+    };
+
+    const connectCommand = (options?: SelectDeviceOptions) => async () => {
+      if (Espruino.Core.Serial.isConnected()) {
+        const action = await vscode.window.showWarningMessage("You are already connected to an Espruino device, do you want to disconnect from it?", "Disconnect");
+        if (action) await vscode.commands.executeCommand("espruinovscode.serial.disconnect");
+        return;
+      }
+
+      const selectedDevice = await selectDevice(options);
+
+      if (!selectedDevice) return;
+
+      await connectTo(selectedDevice);
+    };
+
+    context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.serial.connect', connectCommand()));
+    context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.tcp.connect', connectCommand({ tcpOnly: true })));
+    context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.usb.connect', connectCommand({ serialOnly: true })));
+    context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.ble.connect', connectCommand({ bleOnly: true })));
 
     context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.serial.disconnect', async () => {
       console.log('disconnect command called');
@@ -114,17 +136,37 @@ export function activate(context: vscode.ExtensionContext) {
 // This method is called when your extension is deactivated
 export function deactivate() { }
 
+/**
+ * Slack added on top of the TCP connect timeout: after the socket connects, EspruinoTools
+ * still queries the board for `process.env` to show its info, which can take several more
+ * seconds over a slow/high-latency Wi-Fi link - not just the socket handshake itself.
+ */
+const TCP_POST_CONNECT_SLACK = 15_000;
+
 function connect({ path }: EspruinoPort, onDisconnect: () => void) {
-  const timeout = AbortSignal.timeout(10_000);
+  const ms = isTcpPath(path) ? getConnectTimeout() + TCP_POST_CONNECT_SLACK : 10_000;
+  const timeoutMessage = `Timeout (${Math.round(ms / 1000)} seconds)`;
+  const timeout = AbortSignal.timeout(ms);
+  let settled = false;
   const connecting = new Promise<string | undefined>((resolve, reject) => Espruino.Core.Serial.open(
     path,
     (info) => {
-      if (timeout.aborted) reject('Timeout (10 seconds)');
-      else if (info?.error) reject(info.error);
-      else resolve(info?.portName);
+      if (settled) return;
+      settled = true;
+      if (timeout.aborted) reject(timeoutMessage);
+      else if (!info) reject('Unable to open device');
+      else if (info.error) reject(info.error);
+      else resolve(info.portName);
     },
     onDisconnect));
-  return Promise.race([connecting, new Promise((_, rej) => timeout.addEventListener('abort', () => rej('Timeout (10 seconds)')))]);
+  const timedOut = new Promise<never>((_, rej) => timeout.addEventListener('abort', () => {
+    if (settled) return;
+    settled = true;
+    // don't leave a half-open connection behind
+    if (Espruino.Core.Serial.isConnected()) Espruino.Core.Serial.close();
+    rej(timeoutMessage);
+  }));
+  return Promise.race([connecting, timedOut]);
 }
 
 function initContext() {
