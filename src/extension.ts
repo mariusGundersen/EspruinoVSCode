@@ -15,16 +15,51 @@ import initStorageView from './storageView.js';
 import { initTerminal } from './terminal.js';
 
 
+export interface SendCodeOptions {
+  cwd?: string;
+  saveToRam?: boolean;
+  resetBeforeSend?: boolean;
+}
+
+export interface EspruinoExtensionApi {
+  readonly onDidConnect: vscode.Event<EspruinoBoardData>;
+  readonly onDidDisconnect: vscode.Event<void>;
+  isConnected(): boolean;
+  connect(): Promise<boolean>;
+  disconnect(): Promise<void>;
+  getBoardData(): EspruinoBoardData | undefined;
+  sendCode(code: string, options?: SendCodeOptions): Promise<void>;
+  evalExpression(expression: string): Promise<string>;
+  executeStatement(statement: string): Promise<string>;
+  getEspruino(): typeof Espruino;
+}
+
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext): Promise<EspruinoExtensionApi> {
 
   // Use the console to output diagnostic information (console.log) and errors (console.error)
   // This line of code will only be executed once when your extension is activated
   console.log('Congratulations, your extension "espruinovscode" is now active!');
   console.log('espruino', espruino);
 
-  espruino.init(() => {
+  const onDidConnectEmitter = new vscode.EventEmitter<EspruinoBoardData>();
+  const onDidDisconnectEmitter = new vscode.EventEmitter<void>();
+  context.subscriptions.push(onDidConnectEmitter, onDidDisconnectEmitter);
+
+  let serialBusy = false;
+  const runSerialOp = async <T>(op: () => Promise<T>): Promise<T> => {
+    if (!Espruino.Core.Serial.isConnected()) throw new Error('Not connected to an Espruino device');
+    if (serialBusy) throw new Error('Espruino device is busy with another operation');
+    serialBusy = true;
+    try {
+      return await op();
+    } finally {
+      serialBusy = false;
+    }
+  };
+
+  await new Promise<void>(resolve => espruino.init(() => {
     console.log('espruino init callback', Espruino);
 
     Espruino.awaitProcessor = (processor: string, data: any) => new Promise(res => Espruino.callProcessor(processor, data, res));
@@ -42,7 +77,14 @@ export function activate(context: vscode.ExtensionContext) {
       initStorageView(context),
       initTerminal(),
       initContext(),
-      initStatusbar(context)
+      initStatusbar(context),
+      () => {
+        onDidConnectEmitter.fire(Espruino.Core.Env.getBoardData());
+        return () => {
+          serialBusy = false;
+          onDidDisconnectEmitter.fire();
+        };
+      }
     ));
 
     context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.serial.connect', async () => {
@@ -63,8 +105,6 @@ export function activate(context: vscode.ExtensionContext) {
           location: vscode.ProgressLocation.Notification,
           title: `Connecting to ${selectedDevice.description}`
         }, () => connect(selectedDevice, () => vscode.window.showWarningMessage(`Disconnected from ${selectedDevice.description}`)));
-
-        Espruino.Core.Utils.getEspruinoPrompt();
       } catch (error: any) {
         vscode.window.showErrorMessage(`Connection failed ${error}`);
       }
@@ -103,12 +143,64 @@ export function activate(context: vscode.ExtensionContext) {
         location: vscode.ProgressLocation.Notification,
         title: `Sending ${selectedFile.fsPath} to Espruino device...`,
         cancellable: false
-      }, async () => {
-        const code = await Espruino.awaitProcessor("transformForEspruino", file.getText());
-        await new Promise<void>(res => Espruino.Core.CodeWriter.writeToEspruino(code, res));
-      });
+      }, () => runSerialOp(() => uploadCode(file.getText())));
     }));
-  });
+
+    resolve();
+  }));
+
+  return {
+    onDidConnect: onDidConnectEmitter.event,
+    onDidDisconnect: onDidDisconnectEmitter.event,
+    isConnected: () => Espruino.Core.Serial.isConnected(),
+    connect: async () => {
+      if (!Espruino.Core.Serial.isConnected()) {
+        await vscode.commands.executeCommand('espruinovscode.serial.connect');
+      }
+      return Espruino.Core.Serial.isConnected();
+    },
+    disconnect: async () => {
+      if (Espruino.Core.Serial.isConnected()) {
+        await vscode.commands.executeCommand('espruinovscode.serial.disconnect');
+      }
+    },
+    getBoardData: () => Espruino.Core.Serial.isConnected() ? Espruino.Core.Env.getBoardData() : undefined,
+    sendCode: (code: string, options?: SendCodeOptions) => runSerialOp(async () => {
+      const prevCwd = Espruino.Config.MODULES_CWD;
+      const prevSave = Espruino.Config.SAVE_ON_SEND;
+      const prevReset = Espruino.Config.RESET_BEFORE_SEND;
+      Espruino.Config.MODULES_CWD = options?.cwd ?? "";
+      if (options?.saveToRam) Espruino.Config.SAVE_ON_SEND = 0;
+      if (options?.resetBeforeSend !== undefined) Espruino.Config.RESET_BEFORE_SEND = options.resetBeforeSend;
+      try {
+        await uploadCode(code);
+      } finally {
+        Espruino.Config.MODULES_CWD = prevCwd;
+        Espruino.Config.SAVE_ON_SEND = prevSave;
+        Espruino.Config.RESET_BEFORE_SEND = prevReset;
+      }
+    }),
+    evalExpression: (expression: string) => runSerialOp(() => new Promise<string>((resolve, reject) => {
+      Espruino.Core.Utils.executeExpression(expression, (res) => {
+        if (res === undefined) reject(new Error('No response from Espruino device'));
+        else resolve(res);
+      });
+    })),
+    executeStatement: (statement: string) => runSerialOp(() => new Promise<string>((resolve, reject) => {
+      Espruino.Core.Utils.executeStatement(statement, (res) => {
+        if (res === undefined) reject(new Error('No response from Espruino device'));
+        else resolve(res);
+      });
+    })),
+    getEspruino: () => Espruino
+  };
+}
+
+async function uploadCode(source: string) {
+  await Espruino.awaitProcessor("sending", null);
+  const code = await Espruino.awaitProcessor("transformForEspruino", source);
+  if (code === undefined) throw new Error('Code transformation failed');
+  await new Promise<void>(res => Espruino.Core.CodeWriter.writeToEspruino(code, res));
 }
 
 // This method is called when your extension is deactivated
