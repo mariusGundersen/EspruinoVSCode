@@ -79,53 +79,48 @@ class StorageTreeDataProvider implements TreeDataProvider<StorageFile> {
   }
 
   refresh = () => window.withProgress({ location: { viewId: 'espruinovscode-storage' } }, async () => {
-    const files = await executeExpression<string[]>(`require('Storage').list()`);
-    this._files = [];
-
-    let skipName = '';
-    for (let name of files.sort()) {
-      if (name === skipName) {
-        skipName = name.replace(/(.)$/, v => String.fromCharCode(v.charCodeAt(0) + 1));
-      } else if (name.endsWith('\x01')) {
-        name = name.slice(0, name.length - 1);
-        this._files.push({
-          name,
-          uri: Uri.parse(`espruino:${name}`),
-          type: 'StorageFile',
-          size: await executeExpression<number>(`require('Storage').open(${JSON.stringify(name)}, 'r').getLength()`)
-        });
-        skipName = `${name}\x01`;
-      } else {
-        this._files.push({
-          name,
-          uri: Uri.parse(`espruino:${name}`),
-          type: 'file',
-          size: await executeExpression<number>(`require('Storage').read(${JSON.stringify(name)}).length`)
-        });
-      }
-    }
+    const entries = await executeExpression<[string, number, number][]>(
+      `(function(){var s=require('Storage'),l=s.list().sort(),sf={},o=[];l.forEach(function(n){if(n.slice(-1)==="\\x01")sf[n.slice(0,-1)]=1;});l.forEach(function(n){var p=n.slice(0,-1);if(sf[p]){if(n.slice(-1)==="\\x01")o.push([p,1,s.open(p,'r').getLength()]);}else{var d=s.read(n);o.push([n,0,d?d.length:0]);}});return o;})()`
+    );
+    this._files = (entries ?? []).map(([name, isStorageFile, size]) => ({
+      name,
+      uri: Uri.parse(`espruino:${name}`),
+      type: isStorageFile ? 'StorageFile' : 'file',
+      size
+    }));
 
     this._onDidChangeTreeData.fire(undefined);
   });
 
-  delete = (file: StorageFile | undefined) => window.withProgress({ location: { viewId: 'espruinovscode-storage' } }, async () => {
-    if (file) {
-      if (file.type === 'StorageFile') {
-        await executeExpression(`require('Storage').open(${JSON.stringify(file.name)}, 'w').erase()`);
-      } else {
-        await executeExpression(`require('Storage').erase(${JSON.stringify(file.name)})`);
-      }
-    } else {
-      await executeExpression(`require('Storage').eraseAll()`);
+  delete = async (file: StorageFile | undefined) => {
+    const confirmLabel = file ? 'Delete' : 'Erase All';
+    const message = file
+      ? `Delete "${file.name}" from Espruino Storage?`
+      : 'Delete ALL files from Espruino Storage? On Bangle.js this will erase all installed apps and bootloader.';
+    const confirmed = await window.showWarningMessage(message, { modal: true }, confirmLabel);
+    if (confirmed !== confirmLabel) {
+      return;
     }
-    await this.refresh();
-  });
+
+    await window.withProgress({ location: { viewId: 'espruinovscode-storage' } }, async () => {
+      if (file) {
+        if (file.type === 'StorageFile') {
+          await executeExpression(`require('Storage').open(${JSON.stringify(file.name)}, 'w').erase()`);
+        } else {
+          await executeExpression(`require('Storage').erase(${JSON.stringify(file.name)})`);
+        }
+      } else {
+        await executeExpression(`require('Storage').eraseAll()`);
+      }
+      await this.refresh();
+    });
+  };
 
   upload = (files: Uri[]) => window.withProgress({ location: { viewId: 'espruinovscode-storage' } }, async () => {
     for (const uri of files) {
       const bytes = await workspace.fs.readFile(uri);
       console.log(uri, bytes);
-      const data = String.fromCharCode(...bytes);
+      const data = Buffer.from(bytes).toString('latin1');
       await new Promise<void>(res => Espruino.Core.Utils.uploadFile(path.basename(uri.path), data, res));
     }
     await this.refresh();

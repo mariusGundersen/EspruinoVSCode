@@ -24,7 +24,14 @@ export function activate(context: vscode.ExtensionContext) {
   console.log('Congratulations, your extension "espruinovscode" is now active!');
   console.log('espruino', espruino);
 
+  const prevTlsReject = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
   espruino.init(() => {
+    if (prevTlsReject === undefined) {
+      delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    } else {
+      process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTlsReject;
+    }
+
     console.log('espruino init callback', Espruino);
 
     Espruino.awaitProcessor = (processor: string, data: any) => new Promise(res => Espruino.callProcessor(processor, data, res));
@@ -33,7 +40,6 @@ export function activate(context: vscode.ExtensionContext) {
     Espruino.Core.Notifications.error = (message: string) => vscode.window.showErrorMessage(message);
     Espruino.Core.Notifications.warning = (message: string) => vscode.window.showWarningMessage(message);
     Espruino.Core.Notifications.info = (message: string) => vscode.window.showInformationMessage(message);
-
 
     context.subscriptions.push(initConfig());
 
@@ -48,7 +54,7 @@ export function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(vscode.commands.registerCommand('espruinovscode.serial.connect', async () => {
 
       if (Espruino.Core.Serial.isConnected()) {
-        const action = await vscode.window.showWarningMessage("You are already connected to an Espruino device, do you want to disconnect from it?", "Disocnnect");
+        const action = await vscode.window.showWarningMessage("You are already connected to an Espruino device, do you want to disconnect from it?", "Disconnect");
         if (action) await vscode.commands.executeCommand("espruinovscode.serial.disconnect");
         return;
       }
@@ -104,6 +110,7 @@ export function activate(context: vscode.ExtensionContext) {
         title: `Sending ${selectedFile.fsPath} to Espruino device...`,
         cancellable: false
       }, async () => {
+        await Espruino.awaitProcessor("sending", null);
         const code = await Espruino.awaitProcessor("transformForEspruino", file.getText());
         await new Promise<void>(res => Espruino.Core.CodeWriter.writeToEspruino(code, res));
       });

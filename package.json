@@ -362,13 +362,12 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile && npm run lint",
-    "lint": "eslint src --ext ts",
+    "lint": "eslint src",
     "test": "node ./out/test/runTest.js",
     "preversion": "npx git-conventional-commits changelog --file CHANGELOG.md && git add CHANGELOG.md"
   },
   "dependencies": {
-    "espruino": "^0.1.58",
-    "node-pre-gyp": "^0.17.0"
+    "espruino": "^0.1.69"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
