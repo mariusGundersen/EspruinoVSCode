@@ -370,6 +370,11 @@
     "espruino": "^0.1.58",
     "node-pre-gyp": "^0.17.0"
   },
+  "overrides": {
+    "wrtc": {
+      "node-pre-gyp": "$node-pre-gyp"
+    }
+  },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
     "@types/node": "22.13.9",
