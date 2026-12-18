@@ -119,12 +119,20 @@ function connect({ path }: EspruinoPort, onDisconnect: () => void) {
   const connecting = new Promise<string | undefined>((resolve, reject) => Espruino.Core.Serial.open(
     path,
     (info) => {
-      if (timeout.aborted) reject('Timeout (10 seconds)');
+      if (timeout.aborted) {
+        if (Espruino.Core.Serial.isConnected()) Espruino.Core.Serial.close();
+        reject('Timeout (10 seconds)');
+      }
       else if (info?.error) reject(info.error);
       else resolve(info?.portName);
     },
     onDisconnect));
-  return Promise.race([connecting, new Promise((_, rej) => timeout.addEventListener('abort', () => rej('Timeout (10 seconds)')))]);
+  const onAbort = () => {
+    if (Espruino.Core.Serial.isConnected()) Espruino.Core.Serial.close();
+  };
+  timeout.addEventListener('abort', onAbort);
+  return Promise.race([connecting, new Promise((_, rej) => timeout.addEventListener('abort', () => rej('Timeout (10 seconds)')))])
+    .finally(() => timeout.removeEventListener('abort', onAbort));
 }
 
 function initContext() {
