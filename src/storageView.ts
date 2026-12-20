@@ -30,7 +30,6 @@ export default function initStorageView(context: ExtensionContext) {
       }
     });
 
-    await storageTreeDataProvider.refresh();
     return () => {
       storageTreeDataProvider.clear();
       storageTree.dispose();

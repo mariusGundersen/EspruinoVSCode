@@ -63,10 +63,20 @@ export function activate(context: vscode.ExtensionContext) {
           location: vscode.ProgressLocation.Notification,
           title: `Connecting to ${selectedDevice.description}`
         }, () => connect(selectedDevice, () => vscode.window.showWarningMessage(`Disconnected from ${selectedDevice.description}`)));
-
-        Espruino.Core.Utils.getEspruinoPrompt();
       } catch (error: any) {
         vscode.window.showErrorMessage(`Connection failed ${error}`);
+        return;
+      }
+
+      try {
+        await vscode.commands.executeCommand('espruinovscode.storage.refresh');
+      } catch (error) {
+        if (Espruino.Core.Serial.isConnected()) {
+          vscode.window.showErrorMessage(`Failed to load storage files ${error}`);
+        }
+      }
+      if (Espruino.Core.Serial.isConnected()) {
+        Espruino.Core.Utils.getEspruinoPrompt();
       }
     }));
 
